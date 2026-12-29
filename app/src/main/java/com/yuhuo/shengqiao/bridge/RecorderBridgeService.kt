@@ -42,10 +42,13 @@ class RecorderBridgeService(private val allowedUid: Int? = null) : IRecorderBrid
                 .invoke(service, null, Binder()) as Boolean
             check(acquired) { "未能取得本地备份权限，请重新连接读取服务" }
             var target: File? = null
+            var started = 0L
+            var handedOff = false
+            val json = File(metadataPath)
             try {
                 target = File.createTempFile("shengqiao-meta-", ".bak", File("/data/local/tmp"))
                 Os.chmod(target.path, 384) // 0600; snapshots never enter shared user storage.
-                val started = System.currentTimeMillis()
+                started = System.currentTimeMillis()
                 ParcelFileDescriptor.open(target, ParcelFileDescriptor.MODE_WRITE_ONLY).use { out ->
                     api.getMethod("backupPackage", ParcelFileDescriptor::class.java,
                         ParcelFileDescriptor::class.java, String::class.java, Int::class.javaPrimitiveType,
@@ -55,24 +58,48 @@ class RecorderBridgeService(private val allowedUid: Int? = null) : IRecorderBrid
                         Class.forName("miui.app.backup.IPackageBackupRestoreObserver"))
                         .invoke(service, out, null, source, 3, null, null, false, false, false, false, null)
                 }
-                val json = File(metadataPath)
-                check(target.length() > 0 && json.isFile && json.lastModified() >= started - 2000) {
-                    "录音机未生成新的转写快照；系统版本可能需要适配"
-                }
-                check(json.length() in 2..128L * 1024 * 1024) { "转写快照大小异常，已停止读取" }
+                val failure = RecorderExportDiagnostics.diagnoseExportFailure(
+                    targetBytes = target.length(),
+                    jsonExists = json.isFile,
+                    jsonBytes = if (json.isFile) json.length() else 0L,
+                    jsonLastModified = if (json.isFile) json.lastModified() else 0L,
+                    startedMs = started,
+                    crashLog = { recentCrashLog(started - 2000L) }
+                )
+                check(failure == null) { failure!! }
                 // Validate shape via streaming reader so large exports never bloat the shell heap.
                 check(com.yuhuo.shengqiao.data.MetadataParser.hasRequiredKeys(json)) { "转写导出格式不兼容" }
-                ParcelFileDescriptor.open(json, ParcelFileDescriptor.MODE_READ_ONLY).also { json.delete() }
+                ParcelFileDescriptor.open(json, ParcelFileDescriptor.MODE_READ_ONLY).also {
+                    handedOff = true
+                    json.delete()
+                }
             } catch (e: InvocationTargetException) {
                 throw IllegalStateException(e.targetException.message ?: "系统备份导出失败")
             } finally {
                 target?.delete()
+                if (!handedOff && started > 0L && json.isFile && json.lastModified() >= started - 2000L) {
+                    json.delete()
+                }
                 // Only the snapshot file created by this invocation is removed, never source audio.
                 // The open descriptor remains readable by the client after unlinking.
                 runCatching { api.getMethod("release", observer).invoke(service, *arrayOfNulls<Any>(1)) }
             }
         }
     }
+
+    private fun recentCrashLog(sinceMs: Long): String = runCatching {
+        val since = RecorderExportDiagnostics.formatLogcatSince(sinceMs)
+        val process = ProcessBuilder(
+            "logcat", "-b", "crash", "-b", "main", "-d", "-v", "epoch", "-T", since,
+            "-s", "AndroidRuntime:E", "d.soundrecorder:W"
+        ).start()
+        try {
+            val text = process.inputStream.bufferedReader().use { it.readText() }
+            if (process.waitFor(3, java.util.concurrent.TimeUnit.SECONDS) && process.exitValue() == 0) text else ""
+        } finally {
+            process.destroy()
+        }
+    }.getOrDefault("")
 
     override fun openAudio(path: String): ParcelFileDescriptor = identity {
         val file = audioFile(path)

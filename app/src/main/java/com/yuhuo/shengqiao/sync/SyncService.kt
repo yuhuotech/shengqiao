@@ -11,6 +11,7 @@ import com.yuhuo.shengqiao.MainActivity
 import com.yuhuo.shengqiao.R
 import com.yuhuo.shengqiao.bridge.BridgeClient
 import com.yuhuo.shengqiao.bridge.IRecorderBridge
+import com.yuhuo.shengqiao.bridge.RecorderExportDiagnostics
 import com.yuhuo.shengqiao.data.*
 import java.io.BufferedOutputStream
 import java.io.File
@@ -157,6 +158,7 @@ class SyncService : Service() {
                         val file = exported.file
                         val orphanSentences: Int
                         if (file != null) {
+                            var capacityWarning = ""
                             MetadataParser.stage(file, directory, token).use { staged ->
                                 val verified = RecordingScanner.verify(staged.headers, previousHeaders, bridge, token, exported.cached) { index, total ->
                                     post { scanState(Operation.scan.copy(message = "刷新本地录音状态 $index/$total")) }
@@ -165,8 +167,13 @@ class SyncService : Service() {
                                 check(BridgeClient.alive(bridge)) { "读取服务已断开，保留上次本地列表" }
                                 outcome = store.replaceSnapshotStreaming(staged, verified)
                                 orphanSentences = staged.orphanSentences
+                                if (!exported.cached) capacityWarning = RecorderExportDiagnostics.capacityWarning(staged.snapshotChars)
                             }
                             exported.commit(directory)
+                            if (!exported.cached) {
+                                settings.info("snapshotWarning", capacityWarning)
+                                if (capacityWarning.isNotEmpty()) trace.append("[刷新] $capacityWarning")
+                            }
                         } else {
                             val activeHeaders = store.recordingHeaders()
                             val verified = RecordingScanner.verify(activeHeaders, activeHeaders, bridge, token, true) { index, total ->

@@ -32,4 +32,37 @@ class SyncStatusTest {
         assertEquals(22, records.count { it.transcript.isBlank() })
         assertEquals(105, records.count { SyncStatus.state(it, completed(it), "vault") == "已同步" })
     }
+
+    @Test fun `removed phone recordings separate archived backups from unsynced unavailable entries`() {
+        val transcribed = r.copy(transcript = "会议内容", transcriptJson = "{\"text\":\"会议内容\"}")
+        val removed = transcribed.copy(available = false)
+        assertEquals(SyncStatus.ARCHIVED, SyncStatus.state(removed, completed(transcribed), "vault"))
+        assertEquals(SyncStatus.ARCHIVED, SyncStatus.state(r.copy(available = false), completed(r), "vault"))
+        assertEquals(SyncStatus.UNAVAILABLE, SyncStatus.state(removed, SyncMark(), "vault"))
+        assertEquals(SyncStatus.UNAVAILABLE, SyncStatus.state(removed, completed(transcribed).copy(obsidian = ""), "vault"))
+        assertEquals(SyncStatus.UNAVAILABLE, SyncStatus.state(removed, completed(transcribed).copy(text = "stale"), "vault"))
+        assertEquals(SyncStatus.UNAVAILABLE, SyncStatus.state(removed, completed(transcribed).copy(audio = "c".repeat(64)), "vault"))
+        assertEquals(SyncStatus.FAILED, SyncStatus.state(removed, completed(transcribed).copy(error = "上传失败"), "vault"))
+        assertEquals(SyncStatus.ARCHIVED, SyncStatus.state(removed.copy(contentSha256 = ""), completed(transcribed), "vault"))
+        assertEquals(SyncStatus.ARCHIVED, SyncStatus.state(removed, completed(transcribed).copy(obsidian = ""), ""))
+    }
+
+    @Test fun `filters and summary isolate archived entries from pending sync`() {
+        assertTrue(SyncStatus.matchesFilter(SyncStatus.ARCHIVED, "全部"))
+        assertTrue(SyncStatus.matchesFilter(SyncStatus.ARCHIVED, SyncStatus.ARCHIVED))
+        assertFalse(SyncStatus.matchesFilter(SyncStatus.ARCHIVED, "待同步"))
+        assertFalse(SyncStatus.matchesFilter(SyncStatus.ARCHIVED, SyncStatus.SYNCED))
+        assertFalse(SyncStatus.matchesFilter(SyncStatus.ARCHIVED, "失败"))
+
+        assertTrue(SyncStatus.matchesFilter(SyncStatus.UNAVAILABLE, "待同步"))
+        assertTrue(SyncStatus.matchesFilter("未同步", "待同步"))
+        assertTrue(SyncStatus.matchesFilter("待更新", "待同步"))
+        assertTrue(SyncStatus.matchesFilter(SyncStatus.SYNCED, SyncStatus.SYNCED))
+        assertTrue(SyncStatus.matchesFilter(SyncStatus.FAILED, "失败"))
+        assertFalse(SyncStatus.matchesFilter(SyncStatus.SYNCED, "待同步"))
+        assertFalse(SyncStatus.matchesFilter(SyncStatus.FAILED, "待同步"))
+
+        assertEquals("105 条录音   105 条已同步", SyncStatus.homeSummaryText(105, 105, 0))
+        assertEquals("120 条录音   100 条已同步 · 18 条已归档", SyncStatus.homeSummaryText(120, 100, 18))
+    }
 }

@@ -71,6 +71,9 @@ class MainActivity : Activity() {
     private val fieldFill get() = if (dark) Color.rgb(22, 26, 35) else Color.rgb(243, 246, 250)
     private val softDanger get() = if (dark) Color.rgb(66, 36, 40) else Color.rgb(253, 236, 236)
     private val softSuccess get() = if (dark) Color.rgb(23, 56, 47) else Color.rgb(230, 246, 240)
+    private val warnColor get() = if (dark) Color.rgb(248, 196, 104) else Color.rgb(168, 102, 10)
+    private val softWarn get() = if (dark) Color.rgb(64, 50, 24) else Color.rgb(254, 245, 228)
+    private val warnBorder get() = if (dark) Color.rgb(112, 86, 38) else Color.rgb(243, 216, 166)
     private lateinit var store: Store
     private lateinit var settings: Settings
     private lateinit var shell: LinearLayout
@@ -78,10 +81,12 @@ class MainActivity : Activity() {
     private lateinit var summary: TextView
     private lateinit var coverage: TextView
     private lateinit var note: TextView
+    private lateinit var snapshotWarning: TextView
     private lateinit var scan: ActionButton
     private lateinit var sync: ActionButton
     private lateinit var authorize: ActionButton
     private lateinit var cleanupUnavailable: ActionButton
+    private lateinit var cleanupArchived: ActionButton
     private lateinit var list: ListView
     private lateinit var chips: LinearLayout
     private val worker = Executors.newSingleThreadExecutor()
@@ -555,7 +560,13 @@ class MainActivity : Activity() {
         summary = text("", 20f, bold = true).apply { includeFontPadding = false }
         coverage = text("", 12f, muted).apply { tag = "sync-coverage"; includeFontPadding = false }
         note = text("", 12f, muted)
-        card.add(topStatusRow); card.add(summary, top = 8); card.add(coverage, top = 4); card.add(note, top = 4)
+        snapshotWarning = text("", 12f, warnColor).apply {
+            tag = "snapshot-warning"
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            background = rounded(softWarn, 10, warnBorder)
+            visibility = View.GONE
+        }
+        card.add(topStatusRow); card.add(summary, top = 8); card.add(coverage, top = 4); card.add(note, top = 4); card.add(snapshotWarning, top = 8)
         authorize = ActionButton(this).apply {
             styleHomeSecondary(this, "连接读取服务", R.drawable.ic_sync)
             setOnClickListener { connectRecorder() }
@@ -598,6 +609,14 @@ class MainActivity : Activity() {
         chips = row()
         renderChips()
         shell.add(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(chips) }, top = 8)
+        cleanupArchived = ActionButton(this).apply {
+            tag = "cleanup-archived"
+            textSize = 13f
+            styleHomeSecondary(this, "移出本地已归档（保留远程）", R.drawable.ic_delete)
+            setOnClickListener { confirmCleanupArchived() }
+            visibility = View.GONE
+        }
+        shell.add(cleanupArchived, height = dp(38), top = 8)
         list = PanelListView(this).apply {
             this.panel = panel
             divider = null; selector = ColorDrawable(Color.TRANSPARENT); setPadding(0, dp(8), 0, 0)
@@ -652,8 +671,9 @@ class MainActivity : Activity() {
             holder.date.text = "${date(r.created)}  ·  ${MetadataParser.formatTime(r.duration)}"
             holder.state.text = status
             holder.state.setTextColor(when {
-                status == "已同步" -> successColor
-                status == "同步失败" -> danger
+                status == SyncStatus.SYNCED || status == SyncStatus.ARCHIVED -> successColor
+                status == SyncStatus.FAILED -> danger
+                status == SyncStatus.UNAVAILABLE -> muted
                 else -> blue
             })
             val chars = transcriptLength(r)
@@ -756,9 +776,10 @@ class MainActivity : Activity() {
     private fun renderHomeStatus() {
         val ready = BridgeClient.ready()
         status.updateText("${if (ready) "● 读取服务已就绪" else "○ 需要连接读取服务"}    ·    ${if (config.configured) "WebDAV 已配置" else "未配置 WebDAV"}")
-        val completed = displayStates.values.count { it == "已同步" }
-        summary.updateText(if (cacheScan == null) "正在读取本地录音…" else "${records.size} 条录音   ${completed} 条已同步")
-        val missing = records.count { transcriptLength(it) == 0 }
+        val completed = displayStates.values.count { it == SyncStatus.SYNCED }
+        val archived = displayStates.values.count { it == SyncStatus.ARCHIVED }
+        summary.updateText(if (cacheScan == null) "正在读取本地录音…" else SyncStatus.homeSummaryText(records.size, completed, archived))
+        val missing = records.count { it.available && transcriptLength(it) == 0 }
         coverage.updateText(if (missing > 0) "$missing 条缺少转写 · 转写生成后可补同步" else "全部录音均有转写")
         coverage.visibility = if (cacheScan == null || records.isEmpty()) View.GONE else View.VISIBLE
         if (::list.isInitialized) (list.emptyView as? TextView)?.updateText(when {
@@ -776,15 +797,19 @@ class MainActivity : Activity() {
         note.updateText(last)
         val busy = Operation.running || Operation.starting
         note.setTextColor(if (!busy && settings.getInfo("lastOperationFailed") == "true") danger else muted)
+        val warning = settings.getInfo("snapshotWarning")
+        snapshotWarning.updateText(warning)
+        snapshotWarning.visibility = if (warning.isNotBlank()) View.VISIBLE else View.GONE
         authorize.visibility = if (ready) View.GONE else View.VISIBLE
         scan.isEnabled = true
         if (Operation.scan.busy) styleHomeDanger(scan, "停止刷新", R.drawable.ic_stop)
         else styleHomeSecondary(scan, "刷新录音", R.drawable.ic_refresh)
         if (Operation.sync.busy) styleHomeDanger(sync, "停止同步", R.drawable.ic_stop)
         else styleHomePrimary(sync, "一键同步", R.drawable.ic_sync)
-        val unavailable = records.count { !it.available }
+        val unavailable = records.count { displayStates[it.id] == SyncStatus.UNAVAILABLE }
         cleanupUnavailable.visibility = if (cacheScan != null && unavailable > 0) View.VISIBLE else View.GONE
-        if (unavailable > 0) styleHomeDanger(cleanupUnavailable, "清理已失效（$unavailable 条）", R.drawable.ic_delete)
+        if (unavailable > 0) styleHomeDanger(cleanupUnavailable, "清理未同步失效（$unavailable 条）", R.drawable.ic_delete)
+        updateArchivedCleanupBar()
         val completion = settings.getInfo("lastCompletion")
         if (!busy && completion.isNotEmpty() && shownCompletion != completion) {
             shownCompletion = completion
@@ -801,13 +826,21 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun updateArchivedCleanupBar() {
+        if (!::cleanupArchived.isInitialized) return
+        val archivedCount = records.count { displayStates[it.id] == SyncStatus.ARCHIVED }
+        val show = cacheScan != null && filter == SyncStatus.ARCHIVED && archivedCount > 0
+        cleanupArchived.visibility = if (show) View.VISIBLE else View.GONE
+        if (show) styleHomeSecondary(cleanupArchived, "移出本地已归档（$archivedCount 条 · 保留远程）", R.drawable.ic_delete)
+    }
+
     private fun renderChips() {
         chips.removeAllViews()
-        for (label in listOf("全部", "待同步", "已同步", "失败")) {
+        for (label in listOf("全部", "待同步", SyncStatus.SYNCED, SyncStatus.ARCHIVED, "失败")) {
             val chip = text(label, 12f, if (filter == label) Color.WHITE else muted).apply {
                 gravity = Gravity.CENTER; setPadding(dp(13), dp(7), dp(13), dp(7))
                 background = rounded(if (filter == label) primaryFill else Color.TRANSPARENT, 20)
-                setOnClickListener { filter = label; renderChips(); filterList() }
+                setOnClickListener { filter = label; renderChips(); filterList(); updateArchivedCleanupBar() }
             }
             chips.add(chip, ViewGroup.LayoutParams.WRAP_CONTENT)
         }
@@ -816,12 +849,7 @@ class MainActivity : Activity() {
     private fun filterList() {
         visible = records.filter { r ->
             val state = displayStates[r.id] ?: "读取中"
-            r.title.contains(search, ignoreCase = true) && when (filter) {
-                "已同步" -> state == "已同步"
-                "失败" -> state == "同步失败"
-                "待同步" -> state != "已同步" && state != "同步失败"
-                else -> true
-            }
+            r.title.contains(search, ignoreCase = true) && SyncStatus.matchesFilter(state, filter)
         }
         listDirty = false
         if (::list.isInitialized) recordingAdapter.notifyDataSetChanged()
@@ -851,7 +879,14 @@ class MainActivity : Activity() {
             includeFontPadding = false
             setPadding(0, 0, dp(10), 0)
         }, 0, weight = 1f)
-        val syncPill = pill("同步", R.drawable.ic_sync, Color.WHITE, primaryFill) { start("sync", r.id) }.apply {
+        val syncPill = pill("同步", R.drawable.ic_sync, Color.WHITE, primaryFill) {
+            val currentState = displayStates[r.id]
+            when {
+                currentState == SyncStatus.ARCHIVED -> toast("该录音已归档，远程已保留完整备份")
+                !r.available -> toast("手机源文件已不存在，无法同步")
+                else -> start("sync", r.id)
+            }
+        }.apply {
             tag = "sync-recording"; contentDescription = "同步此条录音"
             detailSync = this
         }
@@ -913,7 +948,10 @@ class MainActivity : Activity() {
             tag = "audio-seek"; isEnabled = false
             setPadding(dp(6), 0, dp(6), 0)
         }
-        val elapsed = text("00:00 / ${MetadataParser.formatTime(r.duration)}", 11f, muted).apply {
+        val elapsed = text(
+            if (r.available) "00:00 / ${MetadataParser.formatTime(r.duration)}" else "仅保留文字（手机音频已清理）",
+            11f, muted
+        ).apply {
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
             tag = "audio-time"; setSingleLine(true); includeFontPadding = false
         }
@@ -1079,31 +1117,42 @@ class MainActivity : Activity() {
         val buttonLabel = when {
             active -> "同步中"
             queued -> "排队中"
-            failed || state == "同步失败" -> "重试"
-            state == "已同步" -> "已同步"
+            state == SyncStatus.ARCHIVED -> SyncStatus.ARCHIVED
+            state == SyncStatus.UNAVAILABLE -> "已失效"
+            failed || state == SyncStatus.FAILED -> "重试"
+            state == SyncStatus.SYNCED -> SyncStatus.SYNCED
             state == "待更新" -> "更新"
             else -> "同步"
         }
         detailSync?.let { pillView ->
             when {
-                buttonLabel == "已同步" -> stylePill(pillView, buttonLabel, R.drawable.ic_check, successColor, softSuccess)
+                buttonLabel == SyncStatus.SYNCED || buttonLabel == SyncStatus.ARCHIVED ->
+                    stylePill(pillView, buttonLabel, R.drawable.ic_check, successColor, softSuccess)
+                buttonLabel == "已失效" -> stylePill(pillView, buttonLabel, R.drawable.ic_sync, muted, fieldFill, border)
                 buttonLabel == "重试" -> stylePill(pillView, buttonLabel, R.drawable.ic_sync, danger, softDanger)
                 active || queued -> stylePill(pillView, buttonLabel, R.drawable.ic_sync, blue, softBlue)
                 else -> stylePill(pillView, buttonLabel, R.drawable.ic_sync, Color.WHITE, primaryFill)
             }
-            pillView.contentDescription = if (buttonLabel == "已同步") "此条录音已同步，再次点击可核对" else "同步此条录音"
+            pillView.contentDescription = when (buttonLabel) {
+                SyncStatus.SYNCED -> "此条录音已同步，再次点击可核对"
+                SyncStatus.ARCHIVED -> "此条录音已归档，远程备份已保留"
+                "已失效" -> "手机源文件已不存在，无法同步"
+                else -> "同步此条录音"
+            }
         }
         detailState?.apply {
             updateText(when {
                 active -> Operation.sync.message + if (Operation.byteTotal > 0) "  ${bytes(Operation.bytes)}/${bytes(Operation.byteTotal)}" else ""
                 queued -> "已加入优先同步，等待当前单条完成"
                 failed -> "同步失败 · 可点击重试（${Operation.results[r.id]?.message.orEmpty()}）"
+                state == SyncStatus.ARCHIVED -> "已归档 · 手机源文件已清理，远程备份保留"
                 else -> state + if (r.transcript.isBlank()) " · 缺少转写" else ""
             })
             setTextColor(when {
                 active || queued -> blue
-                failed || state == "同步失败" -> danger
-                state == "已同步" -> successColor
+                failed || state == SyncStatus.FAILED -> danger
+                state == SyncStatus.SYNCED || state == SyncStatus.ARCHIVED -> successColor
+                state == SyncStatus.UNAVAILABLE -> muted
                 else -> blue
             })
         }
@@ -1121,6 +1170,7 @@ class MainActivity : Activity() {
             }
             if (transcribing) stylePill(pillView, label, R.drawable.ic_stop, danger, softDanger)
             else stylePill(pillView, label, R.drawable.ic_transcribe, blue, softBlue)
+            pillView.alpha = if (!transcribing && !r.available) 0.45f else 1f
         }
         detailTranscribeStatus?.apply {
             val msg = when {
@@ -1985,30 +2035,57 @@ class MainActivity : Activity() {
                 toast("启动命令已复制")
             }.setNegativeButton("关闭", null).show()
     }
+    private fun buildRemoteDeleteOption(parent: LinearLayout, label: String): CheckBox {
+        val warn = text("警告：勾选后将永久删除远程 WebDAV / Obsidian 中的已同步文件，删除后无法恢复。", 12f, danger, bold = true).apply {
+            visibility = View.GONE
+        }
+        val box = CheckBox(this).apply {
+            text = label
+            textSize = 13f
+            isChecked = false
+            setTextColor(ink)
+            setOnCheckedChangeListener { _, checked ->
+                setTextColor(if (checked) danger else ink)
+                warn.visibility = if (checked) View.VISIBLE else View.GONE
+            }
+        }
+        parent.add(box, top = 12)
+        parent.add(warn, top = 4)
+        return box
+    }
+
     private fun confirmDelete(r: Recording) {
         if (deleteInFlight) { toast("正在删除，请稍候"); return }
         if (Operation.scan.busy || Operation.sync.busy || Operation.transcribe.busy) { toast("请等待当前刷新、转写或同步结束后再删除"); return }
-        val message = if (config.configured) {
-            "将从声桥列表删除「${r.title}」，并一并删除远程 WebDAV / Obsidian 上已同步的对应文件。\n\n" +
-                "不会删除手机录音机里的原始音频和转写记录；后续刷新时，除非该录音在手机中被重命名或转写/内容发生变化，否则不会再重新出现。"
-        } else {
-            "将从声桥列表删除「${r.title}」。\n\n" +
-                "不会删除手机录音机里的原始音频和转写记录；后续刷新时，除非该录音在手机中被重命名或转写/内容发生变化，否则不会再重新出现。"
-        }
-        AlertDialog.Builder(this).setTitle("删除这条记录？")
-            .setMessage(message)
+        val isArchived = displayStates[r.id] == SyncStatus.ARCHIVED
+        val body = column().apply { setPadding(dp(22), dp(10), dp(22), dp(4)) }
+        body.add(text(
+            if (isArchived) {
+                "「${r.title}」的手机源文件已清理，远程已保留完整备份。\n\n默认仅从声桥列表移出本地记录与缓存文字，不会删除远程备份。"
+            } else {
+                "默认仅从声桥列表移出「${r.title}」，不会删除手机录音机里的原始音频，也不会删除远程 WebDAV / Obsidian 上的已同步文件。\n\n" +
+                    "后续刷新时，除非该录音在手机中被重命名或转写/内容发生变化，否则不会再重新出现。"
+            },
+            13f, ink
+        ))
+        val remoteCheckbox = if (config.configured) {
+            buildRemoteDeleteOption(body, "同时永久删除远程 WebDAV / Obsidian 上已同步的文件")
+        } else null
+        AlertDialog.Builder(this)
+            .setTitle(if (isArchived) "移出这条已归档记录？" else "移出这条记录？")
+            .setView(body)
             .setNegativeButton("取消", null)
-            .setPositiveButton("确认删除") { _, _ -> performDelete(r) }
+            .setPositiveButton("确认移出") { _, _ -> performDelete(r, remoteCheckbox?.isChecked == true) }
             .show()
     }
 
-    private fun performDelete(r: Recording) {
+    private fun performDelete(r: Recording, deleteRemote: Boolean) {
         if (deleteInFlight) return
         if (Operation.scan.busy || Operation.sync.busy || Operation.transcribe.busy) { toast("请等待当前刷新、转写或同步结束后再删除"); return }
         deleteInFlight = true
         val progressDialog = AlertDialog.Builder(this)
-            .setTitle("正在删除")
-            .setMessage(if (config.configured) "正在删除远程同步文件与本地记录…" else "正在删除本地记录…")
+            .setTitle("正在处理")
+            .setMessage(if (deleteRemote && config.configured) "正在删除远程同步文件与本地记录…" else "正在移出本地记录…")
             .setCancelable(false)
             .show()
         val cancelled = AtomicBoolean(false)
@@ -2017,7 +2094,7 @@ class MainActivity : Activity() {
             val error = runCatching {
                 val full = store.recording(r.id) ?: r
                 val currentConfig = runCatching { settings.load() }.getOrDefault(config)
-                if (currentConfig.configured) {
+                if (deleteRemote && currentConfig.configured) {
                     val network = getSystemService(ConnectivityManager::class.java)
                     val capabilities = network.getNetworkCapabilities(network.activeNetwork)
                     check(capabilities != null) { "网络未连接，未删除远程和本地记录" }
@@ -2050,7 +2127,11 @@ class MainActivity : Activity() {
                         audioPlayer?.release(); audioPlayer = null
                     }
                     cacheScan = null; listDirty = true
-                    toast(if (deletedRemote) "已删除记录并清理远程文件" else "已删除记录")
+                    toast(when {
+                        deletedRemote -> "已移出记录并删除远程文件"
+                        config.configured -> "已从声桥列表移出（远程备份已保留）"
+                        else -> "已移出记录"
+                    })
                     if (page == "detail" && detailId == r.id) home() else refresh()
                 } else {
                     AlertDialog.Builder(this).setTitle("删除失败")
@@ -2064,42 +2145,53 @@ class MainActivity : Activity() {
     private fun confirmCleanupUnavailable() {
         if (deleteInFlight) { toast("正在清理，请稍候"); return }
         if (Operation.scan.busy || Operation.sync.busy || Operation.transcribe.busy) { toast("请等待当前刷新、转写或同步结束后再清理"); return }
-        val targets = records.filter { !it.available }
-        if (targets.isEmpty()) { toast("当前没有已失效记录"); return }
+        val targets = records.filter { displayStates[it.id] == SyncStatus.UNAVAILABLE }
+        if (targets.isEmpty()) { toast("当前没有未同步的失效记录"); return }
         val body = column().apply { setPadding(dp(22), dp(10), dp(22), dp(4)) }
         body.add(text(
-            "共有 ${targets.size} 条记录的手机源文件已不存在，清理后将从声桥列表移除。\n\n" +
-                "不会影响手机中其他录音；后续若从手机回收站恢复原录音，除非改名或转写/内容发生变化，否则不会再重新出现。",
+            "共有 ${targets.size} 条未完整同步的记录在手机中已不存在，清理后将从声桥列表移出（已归档记录不受影响）。\n\n" +
+                "默认仅清理本地列表，不会删除远程 WebDAV / Obsidian 上任何已有文件。",
             13f, ink
         ))
-        var remoteCheckbox: CheckBox? = null
-        if (config.configured) {
-            remoteCheckbox = CheckBox(this).apply {
-                text = "同时删除远程 WebDAV / Obsidian 上已同步的文件"
-                textSize = 13f
-                isChecked = true
-            }
-            body.add(remoteCheckbox, top = 12)
-        }
+        val remoteCheckbox = if (config.configured) {
+            buildRemoteDeleteOption(body, "同时永久删除远程 WebDAV / Obsidian 上的残留文件")
+        } else null
         AlertDialog.Builder(this)
-            .setTitle("清理 ${targets.size} 条已失效记录？")
+            .setTitle("清理 ${targets.size} 条未同步失效记录？")
             .setView(body)
             .setNegativeButton("取消", null)
             .setPositiveButton("确认清理") { _, _ ->
-                performBatchDelete(targets.map { it.id }, remoteCheckbox?.isChecked == true)
+                performBatchDelete(targets.map { it.id }, remoteCheckbox?.isChecked == true, label = "未同步失效记录")
             }.show()
     }
 
-    private fun performBatchDelete(ids: List<String>, deleteRemote: Boolean) {
+    private fun confirmCleanupArchived() {
+        if (deleteInFlight) { toast("正在清理，请稍候"); return }
+        if (Operation.scan.busy || Operation.sync.busy || Operation.transcribe.busy) { toast("请等待当前刷新、转写或同步结束后再清理"); return }
+        val targets = records.filter { displayStates[it.id] == SyncStatus.ARCHIVED }
+        if (targets.isEmpty()) { toast("当前没有已归档记录"); return }
+        AlertDialog.Builder(this)
+            .setTitle("仅移出 ${targets.size} 条本地已归档记录？")
+            .setMessage(
+                "这 ${targets.size} 条录音已完成同步并从手机清理。\n\n" +
+                    "移出后仅清理声桥本地列表与缓存文字以释放界面空间，绝对不会删除远程 WebDAV / Obsidian 上的备份文件。"
+            )
+            .setNegativeButton("取消", null)
+            .setPositiveButton("仅移出本地列表") { _, _ ->
+                performBatchDelete(targets.map { it.id }, deleteRemote = false, label = "本地已归档记录")
+            }.show()
+    }
+
+    private fun performBatchDelete(ids: List<String>, deleteRemote: Boolean, label: String = "已失效记录") {
         if (deleteInFlight || ids.isEmpty()) return
         if (Operation.scan.busy || Operation.sync.busy || Operation.transcribe.busy) { toast("请等待当前刷新、转写或同步结束后再清理"); return }
         deleteInFlight = true
         val cancelled = AtomicBoolean(false)
-        val progressMessage = text("正在准备清理 ${ids.size} 条已失效记录…", 13f, ink).apply {
+        val progressMessage = text("正在准备清理 ${ids.size} 条${label}…", 13f, ink).apply {
             setPadding(dp(22), dp(12), dp(22), dp(6))
         }
         val progressDialog = AlertDialog.Builder(this)
-            .setTitle("正在清理已失效记录")
+            .setTitle("正在清理$label")
             .setView(progressMessage)
             .setCancelable(false)
             .setNegativeButton("停止") { _, _ ->
@@ -2189,8 +2281,12 @@ class MainActivity : Activity() {
                             "\n\n失败原因：$firstError")
                         .setPositiveButton("知道了", null).show()
                     cancelled.get() -> toast("已停止清理 · 已完成 $succeeded 条")
-                    else -> toast("已清理 $succeeded 条已失效记录" +
-                        (if (deleteRemote && config.configured) "并删除远程文件" else "") +
+                    else -> toast("已清理 $succeeded 条$label" +
+                        (when {
+                            deleteRemote && config.configured -> "并删除远程文件"
+                            config.configured -> "（远程备份已保留）"
+                            else -> ""
+                        }) +
                         if (indexWarning.isNotEmpty()) "（$indexWarning）" else "")
                 }
             }

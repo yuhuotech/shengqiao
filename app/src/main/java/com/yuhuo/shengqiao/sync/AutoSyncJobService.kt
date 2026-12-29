@@ -8,6 +8,7 @@ import android.net.NetworkCapabilities
 import android.os.Handler
 import android.os.Looper
 import com.yuhuo.shengqiao.bridge.BridgeClient
+import com.yuhuo.shengqiao.bridge.RecorderExportDiagnostics
 import com.yuhuo.shengqiao.data.*
 import org.json.JSONObject
 import java.io.InterruptedIOException
@@ -47,12 +48,18 @@ class AutoSyncJobService : JobService() {
                     try {
                         val file = exported.file
                         if (file != null) {
+                            var capacityWarning = ""
                             MetadataParser.stage(file, directory, task.cancelled).use { staged ->
                                 val verified = RecordingScanner.verify(staged.headers, previousHeaders, bridge, task.cancelled, exported.cached) { _, _ -> }
                                 if (task.cancelled.get()) throw InterruptedIOException("任务已让位手动操作")
                                 store.replaceSnapshotStreaming(staged, verified)
+                                if (!exported.cached) capacityWarning = RecorderExportDiagnostics.capacityWarning(staged.snapshotChars)
                             }
                             exported.commit(directory)
+                            if (!exported.cached) {
+                                settings.info("snapshotWarning", capacityWarning)
+                                if (capacityWarning.isNotEmpty()) log.append(capacityWarning)
+                            }
                         } else {
                             val activeHeaders = store.recordingHeaders()
                             val verified = RecordingScanner.verify(activeHeaders, activeHeaders, bridge, task.cancelled, true) { _, _ -> }

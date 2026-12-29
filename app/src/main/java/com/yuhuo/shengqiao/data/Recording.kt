@@ -55,7 +55,8 @@ internal class StagedSnapshot(
     private val summaries: Map<String, String>,
     private val rawSizes: Map<String, Long>,
     private val bucketDir: File,
-    private val bucketCount: Int
+    private val bucketCount: Int,
+    val snapshotChars: Long = 0L
 ) : AutoCloseable {
     fun hasTranscript(sourceId: String): Boolean = sourceId in transcribedIds
 
@@ -147,6 +148,7 @@ object MetadataParser {
         val summaries = mutableMapOf<String, String>()
         val rawRecords = mutableListOf<RawRecord>()
         var hasRecordList = false
+        var snapshotChars = 0L
         JsonStream(InputStreamReader(FileInputStream(file), Charsets.UTF_8)).use { stream ->
             stream.beginObject()
             while (stream.hasNextInObject()) {
@@ -219,6 +221,7 @@ object MetadataParser {
                 }
             }
             stream.endObject()
+            snapshotChars = stream.charsRead
         }
         require(hasRecordList) { "录音机导出格式已变化，未找到录音列表" }
 
@@ -292,7 +295,7 @@ object MetadataParser {
         val headers = valid.values.sortedByDescending { it.created }.map { r ->
             Recording(r.id, r.title, r.path, r.size, r.duration, r.created, "", "", "", "")
         }
-        return StagedSnapshot(headers, orphan, deleted.size, transcribedIds, summaries, rawSizes, bucketDir, bucketCount)
+        return StagedSnapshot(headers, orphan, deleted.size, transcribedIds, summaries, rawSizes, bucketDir, bucketCount, snapshotChars)
     }
 
     /** Convenience streaming file parse returning a materialized Snapshot (for tests and cached fallback). */

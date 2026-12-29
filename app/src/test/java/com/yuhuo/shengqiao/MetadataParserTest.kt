@@ -78,8 +78,12 @@ class MetadataParserTest {
                 .put(record(trashId, "回收站").put("filePath", "/storage/emulated/0/Android/data/com.android.soundrecorder/files/.trash/t.mp3")))
         val workDir = Files.createTempDirectory("shengqiao-stream-test").toFile()
         try {
-            val file = File(workDir, "backup.json").apply { writeText("\uFEFF" + root.toString()) }
+            val payload = root.toString()
+            val file = File(workDir, "backup.json").apply { writeText("\uFEFF" + payload) }
             assertTrue(MetadataParser.hasRequiredKeys(file))
+            MetadataParser.stage(file, workDir).use { staged ->
+                assertEquals(payload.length.toLong(), staged.snapshotChars)
+            }
             val expected = MetadataParser.parse(root)
             val actual = MetadataParser.parseFile(file, workDir)
             assertEquals(expected.orphanSentences, actual.orphanSentences)

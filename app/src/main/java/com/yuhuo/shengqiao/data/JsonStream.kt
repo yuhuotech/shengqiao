@@ -10,10 +10,15 @@ internal class JsonStream(private val reader: Reader) : Closeable {
     private var limit = 0
     private var eof = false
     private val scratch = StringBuilder(256)
+    var charsRead: Long = 0L
+        private set
 
     init {
         // Strip optional UTF-8 BOM if present at the start of a file.
-        if (peekChar() == '\uFEFF') pos++
+        if (peekChar() == '\uFEFF') {
+            pos++
+            charsRead--
+        }
     }
 
     private fun fill(): Boolean {
@@ -25,6 +30,7 @@ internal class JsonStream(private val reader: Reader) : Closeable {
             eof = true
             return false
         }
+        charsRead += limit
         return true
     }
 
