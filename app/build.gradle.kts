@@ -7,8 +7,8 @@ android {
         applicationId = "com.yuhuo.shengqiao"
         minSdk = 33
         targetSdk = 36
-        versionCode = 27
-        versionName = "0.5.15"
+        versionCode = 28
+        versionName = "0.5.16"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
             abiFilters += "arm64-v8a"

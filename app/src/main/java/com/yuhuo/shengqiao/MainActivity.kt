@@ -780,7 +780,7 @@ class MainActivity : Activity() {
         val archived = displayStates.values.count { it == SyncStatus.ARCHIVED }
         summary.updateText(if (cacheScan == null) "正在读取本地录音…" else SyncStatus.homeSummaryText(records.size, completed, archived))
         val missing = records.count { it.available && transcriptLength(it) == 0 }
-        coverage.updateText(if (missing > 0) "$missing 条缺少转写 · 转写生成后可补同步" else "全部录音均有转写")
+        coverage.updateText(SyncStatus.homeCoverageText(missing, archived))
         coverage.visibility = if (cacheScan == null || records.isEmpty()) View.GONE else View.VISIBLE
         if (::list.isInitialized) (list.emptyView as? TextView)?.updateText(when {
             cacheScan == null -> "正在读取本地录音…"

@@ -63,6 +63,11 @@ class SyncStatusTest {
         assertFalse(SyncStatus.matchesFilter(SyncStatus.FAILED, "待同步"))
 
         assertEquals("105 条录音   105 条已同步", SyncStatus.homeSummaryText(105, 105, 0))
-        assertEquals("120 条录音   100 条已同步 · 18 条已归档", SyncStatus.homeSummaryText(120, 100, 18))
+        assertEquals("120 条录音   118 条已同步", SyncStatus.homeSummaryText(120, 100, 18))
+
+        assertEquals("全部录音均有转写", SyncStatus.homeCoverageText(0, 0))
+        assertEquals("3 条缺少转写 · 转写生成后可补同步", SyncStatus.homeCoverageText(3, 0))
+        assertEquals("含 18 条已归档 · 全部录音均有转写", SyncStatus.homeCoverageText(0, 18))
+        assertEquals("含 18 条已归档 · 2 条缺少转写", SyncStatus.homeCoverageText(2, 18))
     }
 }

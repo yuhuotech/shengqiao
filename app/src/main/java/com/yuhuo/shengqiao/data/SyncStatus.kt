@@ -36,6 +36,12 @@ object SyncStatus {
     }
 
     fun homeSummaryText(total: Int, synced: Int, archived: Int): String =
-        if (archived > 0) "$total 条录音   $synced 条已同步 · $archived 条已归档"
-        else "$total 条录音   $synced 条已同步"
+        "$total 条录音   ${synced + archived} 条已同步"
+
+    fun homeCoverageText(missingTranscripts: Int, archived: Int): String = when {
+        archived > 0 && missingTranscripts > 0 -> "含 $archived 条已归档 · $missingTranscripts 条缺少转写"
+        archived > 0 -> "含 $archived 条已归档 · 全部录音均有转写"
+        missingTranscripts > 0 -> "$missingTranscripts 条缺少转写 · 转写生成后可补同步"
+        else -> "全部录音均有转写"
+    }
 }
